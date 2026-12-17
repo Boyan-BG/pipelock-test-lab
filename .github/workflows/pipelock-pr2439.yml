@@ -1,0 +1,60 @@
+name: Pipelock 2439 - Windows comparison
+"on":
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: pipelock-2439-manual
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.event.repository.fork == false && github.event.repository.private == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.repository != 'pipelab-org/pipelock'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        role: [A, B, C]
+    name: Windows x64 - ${{ matrix.role }}
+    env:
+      LAB_ROLE: ${{ matrix.role }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch and authenticate the public test driver
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'X64' -or $env:RUNNER_OS -ne 'Windows') { throw 'Unexpected runner' }
+          if ($env:GITHUB_REPOSITORY -notmatch '^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$' -or $env:GITHUB_WORKFLOW_SHA -notmatch '^[a-f0-9]{40}$' -or $env:GITHUB_WORKFLOW_SHA -ne $env:GITHUB_SHA) { throw 'Unexpected workflow identity' }
+          $url = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_WORKFLOW_SHA/lab/pr2439.mjs"
+          $file = Join-Path $env:GITHUB_WORKSPACE 'pr2439.mjs'
+          if (Test-Path -LiteralPath $file) { throw 'Unexpected workspace content' }
+          Invoke-WebRequest -Uri $url -MaximumRedirection 0 -OutFile $file -TimeoutSec 60 -ErrorAction Stop
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne '95e0f17e971367f91c42fd8157fb1dd83cdd043737c46a85e78f0e76e9c21bbe') { throw 'Unexpected driver digest' }
+          node.exe --check $file
+          if ($LASTEXITCODE -ne 0) { throw 'Driver syntax check failed' }
+
+      - name: Prepare the pinned candidate and run regressions and synthetic MCP tests
+        id: compare
+        run: |
+          node.exe ./pr2439.mjs compare $env:LAB_ROLE
+          if ($LASTEXITCODE -ne 0) { throw 'Comparison failed' }
+
+      - name: Upload verified text evidence only
+        if: ${{ !cancelled() && steps.compare.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-${{ matrix.role }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/prepare.json
+            evidence/prepare.log
+            evidence/provenance.json
+            evidence/test.json
+            evidence/test.log
+            evidence/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false
+          overwrite: false
